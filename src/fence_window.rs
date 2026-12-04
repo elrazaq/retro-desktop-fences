@@ -5,6 +5,7 @@ use crate::icon_loader::IconCache;
 use crate::renderer::{D2DRenderer, FenceRenderTarget, GRID_PADDING};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, ValidateRect};
@@ -28,6 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const FENCE_CLASS_NAME: PCWSTR = w!("RetroDesktopFenceClass");
 const RESIZE_MARGIN: i32 = 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+pub static FENCES_VISIBLE: AtomicBool = AtomicBool::new(true);
 
 const CMD_OPEN: usize = 1001;
 const CMD_OPEN_LOC: usize = 1002;
@@ -137,17 +140,17 @@ pub fn create_fence_windows(runtime: &mut AppRuntime) {
     }
 }
 
-pub fn set_all_fences_visible(runtime: &mut AppRuntime, visible: bool) {
-    runtime.visible = visible;
+pub fn set_hwnds_visible(hwnds: &[HWND], visible: bool) {
+    FENCES_VISIBLE.store(visible, Ordering::Relaxed);
     let has_owner = !find_desktop_handles().host_hwnd.0.is_null();
-    for fw in runtime.fences.values() {
+    for &hwnd in hwnds {
         unsafe {
             if visible {
                 if has_owner {
-                    let _ = ShowWindow(fw.hwnd, SW_SHOWNOACTIVATE);
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 } else {
                     let _ = SetWindowPos(
-                        fw.hwnd,
+                        hwnd,
                         HWND_BOTTOM,
                         0,
                         0,
@@ -156,9 +159,9 @@ pub fn set_all_fences_visible(runtime: &mut AppRuntime, visible: bool) {
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
-                let _ = InvalidateRect(fw.hwnd, None, false);
+                let _ = InvalidateRect(hwnd, None, false);
             } else {
-                let _ = ShowWindow(fw.hwnd, SW_HIDE);
+                let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
     }
@@ -265,10 +268,7 @@ unsafe extern "system" fn fence_wnd_proc(
         }
         WM_WINDOWPOSCHANGING => {
             let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-            let should_stay_visible = RUNTIME.with(|cell| {
-                cell.borrow().as_ref().map(|r| r.visible).unwrap_or(false)
-            });
-            if should_stay_visible && (wp.flags.0 & SWP_HIDEWINDOW.0) != 0 {
+            if FENCES_VISIBLE.load(Ordering::Relaxed) && (wp.flags.0 & SWP_HIDEWINDOW.0) != 0 {
                 wp.flags.0 &= !SWP_HIDEWINDOW.0;
             }
             LRESULT(0)

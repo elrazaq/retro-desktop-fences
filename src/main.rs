@@ -12,7 +12,7 @@ use crate::config::{config_path, load_or_create_default};
 use crate::desktop_focus::set_native_desktop_icons_visible;
 use crate::desktop_items::{scan_desktop_items, start_desktop_watchers};
 use crate::fence_window::{
-    create_fence_windows, invalidate_all_fences, register_fence_class, set_all_fences_visible,
+    create_fence_windows, invalidate_all_fences, register_fence_class, set_hwnds_visible,
     AppRuntime, RUNTIME,
 };
 use crate::icon_loader::IconCache;
@@ -45,11 +45,15 @@ static NATIVE_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 fn apply_fence_visibility() {
     let should_show = !HIDDEN_BY_USER.load(Ordering::Relaxed);
-    RUNTIME.with(|cell| {
+    let hwnds: Vec<HWND> = RUNTIME.with(|cell| {
         if let Some(rt) = cell.borrow_mut().as_mut() {
-            set_all_fences_visible(rt, should_show);
+            rt.visible = should_show;
+            rt.fences.values().map(|f| f.hwnd).collect()
+        } else {
+            Vec::new()
         }
     });
+    set_hwnds_visible(&hwnds, should_show);
 }
 
 unsafe extern "system" fn controller_wnd_proc(

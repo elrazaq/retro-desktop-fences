@@ -1,4 +1,5 @@
 use crate::config::{save_config, AppConfig, FenceConfig};
+use crate::desktop_focus::find_desktop_handles;
 use crate::desktop_items::{assign_fence, DesktopItem};
 use crate::icon_loader::IconCache;
 use crate::renderer::{D2DRenderer, FenceRenderTarget, GRID_PADDING};
@@ -16,11 +17,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TrackPopupMenu, CS_DBLCLKS, CS_HREDRAW,
     CS_VREDRAW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, IDC_ARROW, LWA_ALPHA, MA_NOACTIVATE, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS,
-    WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_WINDOWPOSCHANGING, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    MF_SEPARATOR, MF_STRING, SC_MINIMIZE, SIZE_MINIMIZED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_RBUTTONUP, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const FENCE_CLASS_NAME: PCWSTR = w!("RetroDesktopFenceClass");
@@ -82,6 +84,8 @@ pub fn create_fence_windows(runtime: &mut AppRuntime) {
     }
 
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let desktop_handles = find_desktop_handles();
+    let owner_hwnd = desktop_handles.host_hwnd;
 
     for fence in &runtime.config.fences {
         let h = if fence.collapsed {
@@ -105,7 +109,7 @@ pub fn create_fence_windows(runtime: &mut AppRuntime) {
                 fence.y,
                 fence.width,
                 h,
-                None,
+                owner_hwnd,
                 None,
                 hinstance,
                 None,
@@ -135,18 +139,23 @@ pub fn create_fence_windows(runtime: &mut AppRuntime) {
 
 pub fn set_all_fences_visible(runtime: &mut AppRuntime, visible: bool) {
     runtime.visible = visible;
+    let has_owner = !find_desktop_handles().host_hwnd.0.is_null();
     for fw in runtime.fences.values() {
         unsafe {
             if visible {
-                let _ = SetWindowPos(
-                    fw.hwnd,
-                    HWND_BOTTOM,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                if has_owner {
+                    let _ = ShowWindow(fw.hwnd, SW_SHOWNOACTIVATE);
+                } else {
+                    let _ = SetWindowPos(
+                        fw.hwnd,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
                 let _ = InvalidateRect(fw.hwnd, None, false);
             } else {
                 let _ = ShowWindow(fw.hwnd, SW_HIDE);
@@ -248,9 +257,20 @@ unsafe extern "system" fn fence_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SYSCOMMAND => {
+            if (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize {
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_WINDOWPOSCHANGING => {
             let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-            wp.hwndInsertAfter = HWND_BOTTOM;
+            let should_stay_visible = RUNTIME.with(|cell| {
+                cell.borrow().as_ref().map(|r| r.visible).unwrap_or(false)
+            });
+            if should_stay_visible && (wp.flags.0 & SWP_HIDEWINDOW.0) != 0 {
+                wp.flags.0 &= !SWP_HIDEWINDOW.0;
+            }
             LRESULT(0)
         }
         WM_PAINT => {
@@ -284,6 +304,10 @@ unsafe extern "system" fn fence_wnd_proc(
             LRESULT(0)
         }
         WM_SIZE => {
+            if wparam.0 == SIZE_MINIMIZED as usize {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                return LRESULT(0);
+            }
             RUNTIME.with(|cell| {
                 let mut borrow = cell.borrow_mut();
                 if let Some(rt) = borrow.as_mut() {

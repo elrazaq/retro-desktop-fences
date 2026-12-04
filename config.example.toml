@@ -1,0 +1,82 @@
+[theme]
+background_color = "#100618D8"
+border_color = "#FF00FF"
+header_bg_color = "#5E007A"
+header_text_color = "#FFFFFF"
+item_text_color = "#F3E8FF"
+hover_bg_color = "#FF00FF38"
+selection_bg_color = "#FF00FF60"
+font_family = "Consolas"
+header_font_size = 12.0
+item_font_size = 11.0
+icon_size = 36
+cell_width = 86
+cell_height = 82
+border_width = 1.5
+header_height = 24
+
+[[fences]]
+id = "games"
+title = "GAMES"
+x = 16
+y = 16
+width = 360
+height = 270
+collapsed = false
+
+[fences.rules]
+extensions = [".url"]
+keywords = [
+    "steam", "dota", "monster hunter", "roblox", "coral island",
+    "stronghold", "red dead", "sword of convallaria", "hunterpie", "wand"
+]
+is_default = false
+
+[[fences]]
+id = "dev"
+title = "DEV & TOOLS"
+x = 16
+y = 298
+width = 360
+height = 240
+collapsed = false
+
+[fences.rules]
+extensions = [".bat", ".cmd", ".ps1", ".py", ".rs"]
+keywords = [
+    "netbeans", "blockbench", "postman", "antigravity", "tibco",
+    "photoshop", "obs", "metaeditor", "metatrader", "iedt", "viewer",
+    "remote", "smrs"
+]
+is_default = false
+
+[[fences]]
+id = "apps"
+title = "APPS & WEB"
+x = 16
+y = 550
+width = 360
+height = 210
+collapsed = false
+
+[fences.rules]
+extensions = []
+keywords = [
+    "chrome", "firefox", "edge", "zoom", "anydesk", "nextcloud",
+    "wallpaper engine", "aimp", "mpc-hc", "nvidia", "word", "excel", "powerpoint"
+]
+is_default = false
+
+[[fences]]
+id = "others"
+title = "FILES & OTHERS"
+x = 16
+y = 772
+width = 360
+height = 180
+collapsed = false
+
+[fences.rules]
+extensions = []
+keywords = []
+is_default = true

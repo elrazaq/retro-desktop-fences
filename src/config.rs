@@ -1,0 +1,284 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeConfig {
+    pub background_color: String,
+    pub border_color: String,
+    pub header_bg_color: String,
+    pub header_text_color: String,
+    pub item_text_color: String,
+    pub hover_bg_color: String,
+    pub selection_bg_color: String,
+    pub font_family: String,
+    pub header_font_size: f32,
+    pub item_font_size: f32,
+    pub icon_size: i32,
+    pub cell_width: i32,
+    pub cell_height: i32,
+    pub border_width: f32,
+    pub header_height: i32,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            background_color: "#100618D8".to_string(),
+            border_color: "#FF00FF".to_string(),
+            header_bg_color: "#5E007A".to_string(),
+            header_text_color: "#FFFFFF".to_string(),
+            item_text_color: "#F3E8FF".to_string(),
+            hover_bg_color: "#FF00FF38".to_string(),
+            selection_bg_color: "#FF00FF60".to_string(),
+            font_family: "Consolas".to_string(),
+            header_font_size: 12.0,
+            item_font_size: 11.0,
+            icon_size: 36,
+            cell_width: 86,
+            cell_height: 82,
+            border_width: 1.5,
+            header_height: 24,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleConfig {
+    pub extensions: Vec<String>,
+    pub keywords: Vec<String>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FenceConfig {
+    pub id: String,
+    pub title: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub rules: RuleConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub theme: ThemeConfig,
+    pub fences: Vec<FenceConfig>,
+    /// Manual overrides: lowercase file_name -> fence_id
+    pub pinned_items: HashMap<String, String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeConfig::default(),
+            fences: vec![
+                FenceConfig {
+                    id: "games".to_string(),
+                    title: "GAMES".to_string(),
+                    x: 16,
+                    y: 16,
+                    width: 360,
+                    height: 270,
+                    collapsed: false,
+                    rules: RuleConfig {
+                        extensions: vec![".url".to_string()],
+                        keywords: vec![
+                            "steam",
+                            "dota",
+                            "monster hunter",
+                            "roblox",
+                            "coral island",
+                            "stronghold",
+                            "red dead",
+                            "sword of convallaria",
+                            "hunterpie",
+                            "wand",
+                        ]
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
+                        is_default: false,
+                    },
+                },
+                FenceConfig {
+                    id: "dev".to_string(),
+                    title: "DEV & TOOLS".to_string(),
+                    x: 16,
+                    y: 298,
+                    width: 360,
+                    height: 240,
+                    collapsed: false,
+                    rules: RuleConfig {
+                        extensions: vec![".bat", ".cmd", ".ps1", ".py", ".rs"]
+                            .into_iter()
+                            .map(String::from)
+                            .collect(),
+                        keywords: vec![
+                            "netbeans",
+                            "blockbench",
+                            "postman",
+                            "antigravity",
+                            "tibco",
+                            "photoshop",
+                            "obs",
+                            "metaeditor",
+                            "metatrader",
+                            "iedt",
+                            "viewer",
+                            "remote",
+                            "smrs",
+                        ]
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
+                        is_default: false,
+                    },
+                },
+                FenceConfig {
+                    id: "apps".to_string(),
+                    title: "APPS & WEB".to_string(),
+                    x: 16,
+                    y: 550,
+                    width: 360,
+                    height: 210,
+                    collapsed: false,
+                    rules: RuleConfig {
+                        extensions: vec![],
+                        keywords: vec![
+                            "chrome",
+                            "firefox",
+                            "edge",
+                            "zoom",
+                            "anydesk",
+                            "nextcloud",
+                            "wallpaper engine",
+                            "aimp",
+                            "mpc-hc",
+                            "nvidia",
+                            "word",
+                            "excel",
+                            "powerpoint",
+                        ]
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
+                        is_default: false,
+                    },
+                },
+                FenceConfig {
+                    id: "others".to_string(),
+                    title: "FILES & OTHERS".to_string(),
+                    x: 16,
+                    y: 772,
+                    width: 360,
+                    height: 180,
+                    collapsed: false,
+                    rules: RuleConfig {
+                        extensions: vec![],
+                        keywords: vec![],
+                        is_default: true,
+                    },
+                },
+            ],
+            pinned_items: HashMap::new(),
+        }
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("config.toml");
+        }
+    }
+    PathBuf::from("config.toml")
+}
+
+pub fn load_or_create_default() -> AppConfig {
+    let path = config_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(cfg) = toml::from_str::<AppConfig>(&content) {
+            if !cfg.fences.is_empty() {
+                return cfg;
+            }
+        }
+    }
+    let default_cfg = AppConfig::default();
+    let _ = save_config(&default_cfg);
+    default_cfg
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    let path = config_path();
+    let serialized = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(path, serialized).map_err(|e| e.to_string())
+}
+
+/// Parses `#RRGGBB` or `#RRGGBBAA` into Direct2D `D2D1_COLOR_F`.
+pub fn parse_hex_color(hex: &str) -> D2D1_COLOR_F {
+    let s = hex.trim().trim_start_matches('#');
+    let parse_byte = |idx: usize| -> f32 {
+        u8::from_str_radix(&s[idx..idx + 2], 16)
+            .map(|v| v as f32 / 255.0)
+            .unwrap_or(1.0)
+    };
+
+    if s.len() == 6 {
+        D2D1_COLOR_F {
+            r: parse_byte(0),
+            g: parse_byte(2),
+            b: parse_byte(4),
+            a: 1.0,
+        }
+    } else if s.len() == 8 {
+        D2D1_COLOR_F {
+            r: parse_byte(0),
+            g: parse_byte(2),
+            b: parse_byte(4),
+            a: parse_byte(6),
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_hex_color() {
+        let c = parse_hex_color("#FF00FF");
+        assert!((c.r - 1.0).abs() < 0.01);
+        assert!(c.g.abs() < 0.01);
+        assert!((c.b - 1.0).abs() < 0.01);
+        assert!((c.a - 1.0).abs() < 0.01);
+
+        let c_alpha = parse_hex_color("#10061880");
+        assert!((c_alpha.a - (128.0 / 255.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_config_roundtrip() {
+        let cfg = AppConfig::default();
+        let toml_str = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(parsed.fences.len(), cfg.fences.len());
+        assert_eq!(parsed.fences[0].id, "games");
+    }
+}

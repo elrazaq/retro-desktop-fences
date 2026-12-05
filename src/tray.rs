@@ -17,6 +17,7 @@ pub const TRAY_CMD_TOGGLE_NATIVE: usize = 3002;
 pub const TRAY_CMD_OPEN_CONFIG: usize = 3003;
 pub const TRAY_CMD_RELOAD: usize = 3004;
 pub const TRAY_CMD_EXIT: usize = 3005;
+pub const TRAY_CMD_TOGGLE_RETRO: usize = 3006;
 
 pub fn add_tray_icon(hwnd: HWND, callback_msg: u32) {
     unsafe {
@@ -52,7 +53,12 @@ pub fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-pub fn show_tray_menu(hwnd: HWND, paused: bool, native_visible: bool) -> usize {
+pub fn show_tray_menu(
+    hwnd: HWND,
+    paused: bool,
+    native_visible: bool,
+    retro_icons: bool,
+) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -68,8 +74,14 @@ pub fn show_tray_menu(hwnd: HWND, paused: bool, native_visible: bool) -> usize {
         } else {
             w!("Show Windows Native Icons")
         };
+        let retro_label = if retro_icons {
+            w!("Retro Icons: ON")
+        } else {
+            w!("Retro Icons: OFF")
+        };
 
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_PAUSE, pause_label);
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_RETRO, retro_label);
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_NATIVE, native_label);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_OPEN_CONFIG, w!("Open config.toml"));

@@ -14,6 +14,8 @@ cell_width = 86
 cell_height = 82
 border_width = 1.5
 header_height = 24
+retro_icons = true
+retro_pixel_grid = 18
 
 [[fences]]
 id = "games"

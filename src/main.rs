@@ -8,18 +8,18 @@ mod icon_loader;
 mod renderer;
 mod tray;
 
-use crate::config::{config_path, load_or_create_default};
+use crate::config::{config_path, load_or_create_default, save_config};
 use crate::desktop_focus::set_native_desktop_icons_visible;
 use crate::desktop_items::{scan_desktop_items, start_desktop_watchers};
 use crate::fence_window::{
-    create_fence_windows, invalidate_all_fences, register_fence_class, set_hwnds_visible,
-    AppRuntime, RUNTIME,
+    clear_all_bitmaps, create_fence_windows, invalidate_all_fences, register_fence_class,
+    set_hwnds_visible, AppRuntime, RUNTIME,
 };
 use crate::icon_loader::IconCache;
 use crate::renderer::D2DRenderer;
 use crate::tray::{
     add_tray_icon, remove_tray_icon, show_tray_menu, TRAY_CMD_EXIT, TRAY_CMD_OPEN_CONFIG,
-    TRAY_CMD_RELOAD, TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE,
+    TRAY_CMD_RELOAD, TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE, TRAY_CMD_TOGGLE_RETRO,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,6 +68,7 @@ unsafe extern "system" fn controller_wnd_proc(
                 if let Some(rt) = cell.borrow_mut().as_mut() {
                     rt.items = scan_desktop_items();
                     rt.icon_cache.clear();
+                    clear_all_bitmaps(rt);
                     invalidate_all_fences(rt);
                 }
             });
@@ -78,11 +79,28 @@ unsafe extern "system" fn controller_wnd_proc(
             if event == WM_RBUTTONUP {
                 let paused = HIDDEN_BY_USER.load(Ordering::Relaxed);
                 let native_vis = NATIVE_VISIBLE.load(Ordering::Relaxed);
-                let cmd = show_tray_menu(hwnd, paused, native_vis);
+                let retro_icons = RUNTIME.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|r| r.config.theme.retro_icons)
+                        .unwrap_or(true)
+                });
+                let cmd = show_tray_menu(hwnd, paused, native_vis, retro_icons);
                 match cmd {
                     TRAY_CMD_TOGGLE_PAUSE => {
                         HIDDEN_BY_USER.store(!paused, Ordering::Relaxed);
                         apply_fence_visibility();
+                    }
+                    TRAY_CMD_TOGGLE_RETRO => {
+                        RUNTIME.with(|cell| {
+                            if let Some(rt) = cell.borrow_mut().as_mut() {
+                                rt.config.theme.retro_icons = !rt.config.theme.retro_icons;
+                                let _ = save_config(&rt.config);
+                                rt.icon_cache.clear();
+                                clear_all_bitmaps(rt);
+                                invalidate_all_fences(rt);
+                            }
+                        });
                     }
                     TRAY_CMD_TOGGLE_NATIVE => {
                         let next = !native_vis;

@@ -10,10 +10,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -37,6 +37,12 @@ pub struct FenceRenderTarget {
     bitmaps: HashMap<PathBuf, ID2D1Bitmap>,
     header_format: IDWriteTextFormat,
     item_format: IDWriteTextFormat,
+}
+
+impl FenceRenderTarget {
+    pub fn clear_bitmaps(&mut self) {
+        self.bitmaps.clear();
+    }
 }
 
 impl D2DRenderer {
@@ -282,7 +288,11 @@ impl D2DRenderer {
 
                     // Ensure ID2D1Bitmap exists for this item
                     if !rt.bitmaps.contains_key(&item.full_path) {
-                        if let Some(decoded) = icon_cache.get_or_load(&item.full_path) {
+                        if let Some(decoded) = icon_cache.get_or_load(
+                            &item.full_path,
+                            theme.retro_icons,
+                            theme.retro_pixel_grid,
+                        ) {
                             let bmp_props = D2D1_BITMAP_PROPERTIES {
                                 pixelFormat: D2D1_PIXEL_FORMAT {
                                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -314,11 +324,16 @@ impl D2DRenderer {
                             right: icon_x + icon_sz,
                             bottom: icon_y + icon_sz,
                         };
+                        let interp = if theme.retro_icons {
+                            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                        } else {
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+                        };
                         target.DrawBitmap(
                             bmp,
                             Some(&icon_rect),
                             1.0,
-                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            interp,
                             None,
                         );
                     }

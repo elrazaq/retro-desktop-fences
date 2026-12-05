@@ -175,6 +175,12 @@ pub fn invalidate_all_fences(runtime: &AppRuntime) {
     }
 }
 
+pub fn clear_all_bitmaps(runtime: &mut AppRuntime) {
+    for fw in runtime.fences.values_mut() {
+        fw.rt.clear_bitmaps();
+    }
+}
+
 fn items_for_fence<'a>(
     fence_id: &str,
     items: &'a [DesktopItem],

@@ -22,6 +22,8 @@ pub struct ThemeConfig {
     pub cell_height: i32,
     pub border_width: f32,
     pub header_height: i32,
+    pub retro_icons: bool,
+    pub retro_pixel_grid: u32,
 }
 
 impl Default for ThemeConfig {
@@ -42,6 +44,8 @@ impl Default for ThemeConfig {
             cell_height: 82,
             border_width: 1.5,
             header_height: 24,
+            retro_icons: true,
+            retro_pixel_grid: 18,
         }
     }
 }

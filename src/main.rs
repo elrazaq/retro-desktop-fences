@@ -9,39 +9,58 @@ mod renderer;
 mod tray;
 
 use crate::config::{config_path, load_or_create_default, save_config};
-use crate::desktop_focus::set_native_desktop_icons_visible;
+use crate::desktop_focus::{is_native_desktop_icons_visible, set_native_desktop_icons_visible};
 use crate::desktop_items::{scan_desktop_items, start_desktop_watchers};
 use crate::fence_window::{
-    clear_all_bitmaps, create_fence_windows, invalidate_all_fences, register_fence_class,
-    set_hwnds_visible, AppRuntime, RUNTIME,
+    clear_all_bitmaps, create_fence_windows, invalidate_all_fences, reattach_fences_to_desktop_host,
+    register_fence_class, set_hwnds_visible, AppRuntime, RUNTIME,
 };
 use crate::icon_loader::IconCache;
 use crate::renderer::D2DRenderer;
 use crate::tray::{
-    add_tray_icon, remove_tray_icon, show_tray_menu, TRAY_CMD_EXIT, TRAY_CMD_OPEN_CONFIG,
-    TRAY_CMD_RELOAD, TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE, TRAY_CMD_TOGGLE_RETRO,
+    add_tray_icon, is_autostart_enabled, remove_tray_icon, set_autostart_enabled, show_tray_menu,
+    TRAY_CMD_EXIT, TRAY_CMD_OPEN_CONFIG, TRAY_CMD_RELOAD, TRAY_CMD_TOGGLE_AUTOSTART,
+    TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE, TRAY_CMD_TOGGLE_RETRO,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-    RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, SW_SHOWNORMAL, WM_APP, WM_DESTROY,
-    WM_RBUTTONUP, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MessageBoxW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage,
+    MB_ICONINFORMATION, MB_OK, MSG, SW_SHOWNORMAL, WM_APP, WM_DESTROY, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const WM_APP_ITEMS_UPDATED: u32 = WM_APP + 2;
 const WM_APP_TRAY: u32 = WM_APP + 3;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const WATCHDOG_TIMER_ID: usize = 1;
 
 static HIDDEN_BY_USER: AtomicBool = AtomicBool::new(false);
 static NATIVE_VISIBLE: AtomicBool = AtomicBool::new(false);
+static MSG_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+fn get_fence_hwnds() -> Vec<HWND> {
+    RUNTIME.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|rt| rt.fences.values().map(|f| f.hwnd).collect())
+            .unwrap_or_default()
+    })
+}
 
 fn apply_fence_visibility() {
     let should_show = !HIDDEN_BY_USER.load(Ordering::Relaxed);
@@ -56,13 +75,49 @@ fn apply_fence_visibility() {
     set_hwnds_visible(&hwnds, should_show);
 }
 
+fn ensure_desktop_state_synced() {
+    if !NATIVE_VISIBLE.load(Ordering::Relaxed) && is_native_desktop_icons_visible() {
+        set_native_desktop_icons_visible(false);
+        let hwnds = get_fence_hwnds();
+        reattach_fences_to_desktop_host(&hwnds);
+    }
+}
+
 unsafe extern "system" fn controller_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let taskbar_msg = MSG_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if taskbar_msg != 0 && msg == taskbar_msg {
+        add_tray_icon(hwnd, WM_APP_TRAY);
+        let hwnds = get_fence_hwnds();
+        reattach_fences_to_desktop_host(&hwnds);
+        if !NATIVE_VISIBLE.load(Ordering::Relaxed) {
+            set_native_desktop_icons_visible(false);
+        }
+        return LRESULT(0);
+    }
+
     match msg {
+        WM_POWERBROADCAST => {
+            if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND {
+                add_tray_icon(hwnd, WM_APP_TRAY);
+                let hwnds = get_fence_hwnds();
+                reattach_fences_to_desktop_host(&hwnds);
+                if !NATIVE_VISIBLE.load(Ordering::Relaxed) {
+                    set_native_desktop_icons_visible(false);
+                }
+            }
+            LRESULT(1)
+        }
+        WM_TIMER => {
+            if wparam.0 == WATCHDOG_TIMER_ID {
+                ensure_desktop_state_synced();
+            }
+            LRESULT(0)
+        }
         WM_APP_ITEMS_UPDATED => {
             RUNTIME.with(|cell| {
                 if let Some(rt) = cell.borrow_mut().as_mut() {
@@ -85,7 +140,8 @@ unsafe extern "system" fn controller_wnd_proc(
                         .map(|r| r.config.theme.retro_icons)
                         .unwrap_or(true)
                 });
-                let cmd = show_tray_menu(hwnd, paused, native_vis, retro_icons);
+                let autostart = is_autostart_enabled();
+                let cmd = show_tray_menu(hwnd, paused, native_vis, retro_icons, autostart);
                 match cmd {
                     TRAY_CMD_TOGGLE_PAUSE => {
                         HIDDEN_BY_USER.store(!paused, Ordering::Relaxed);
@@ -106,6 +162,9 @@ unsafe extern "system" fn controller_wnd_proc(
                         let next = !native_vis;
                         NATIVE_VISIBLE.store(next, Ordering::Relaxed);
                         set_native_desktop_icons_visible(next);
+                    }
+                    TRAY_CMD_TOGGLE_AUTOSTART => {
+                        let _ = set_autostart_enabled(!autostart);
                     }
                     TRAY_CMD_OPEN_CONFIG => {
                         let path = config_path();
@@ -135,6 +194,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         apply_fence_visibility();
                     }
                     TRAY_CMD_EXIT => {
+                        let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
                         set_native_desktop_icons_visible(true);
                         remove_tray_icon(hwnd);
                         PostQuitMessage(0);
@@ -145,6 +205,7 @@ unsafe extern "system" fn controller_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
             set_native_desktop_icons_visible(true);
             remove_tray_icon(hwnd);
             PostQuitMessage(0);
@@ -155,6 +216,21 @@ unsafe extern "system" fn controller_wnd_proc(
 }
 
 fn main() {
+    // Single-instance check before touching desktop state
+    let _mutex_handle = unsafe {
+        let handle = CreateMutexW(None, false, w!("Local\\RetroDesktopFencesMutex"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            MessageBoxW(
+                None,
+                w!("Retro Desktop Fences sudah berjalan."),
+                w!("Retro Desktop Fences"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+            return;
+        }
+        handle
+    };
+
     // Always restore native desktop icons if anything panics
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -165,6 +241,8 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let msg_id = RegisterWindowMessageW(w!("TaskbarCreated"));
+        MSG_TASKBAR_CREATED.store(msg_id, Ordering::Relaxed);
     }
 
     let config = load_or_create_default();
@@ -174,6 +252,7 @@ fn main() {
 
     register_fence_class().expect("Failed to register fence window class");
 
+    // Invisible top-level window (not HWND_MESSAGE) so we receive TaskbarCreated & WM_POWERBROADCAST
     let controller_hwnd = unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSW {
@@ -184,15 +263,15 @@ fn main() {
         };
         RegisterClassW(&wc);
         CreateWindowExW(
-            Default::default(),
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("RetroFencesControllerClass"),
             w!("RetroFencesController"),
-            Default::default(),
+            WS_POPUP,
             0,
             0,
             0,
             0,
-            HWND_MESSAGE,
+            None,
             None,
             hinstance,
             None,
@@ -221,6 +300,9 @@ fn main() {
 
     add_tray_icon(controller_hwnd, WM_APP_TRAY);
     start_desktop_watchers(controller_hwnd, WM_APP_ITEMS_UPDATED);
+    unsafe {
+        let _ = SetTimer(controller_hwnd, WATCHDOG_TIMER_ID, 5000, None);
+    }
 
     // Show fences immediately on desktop (bottom Z-order)
     apply_fence_visibility();

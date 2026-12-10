@@ -5,8 +5,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
-    GetWindowThreadProcessId, IsChild, PostMessageW, ShowWindow, EVENT_SYSTEM_FOREGROUND,
-    SW_HIDE, SW_SHOW, WINEVENT_OUTOFCONTEXT,
+    GetWindowThreadProcessId, IsChild, IsWindowVisible, PostMessageW, ShowWindow,
+    EVENT_SYSTEM_FOREGROUND, SW_HIDE, SW_SHOW, WINEVENT_OUTOFCONTEXT,
 };
 
 static HOOK_NOTIFY_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -57,6 +57,14 @@ pub fn find_desktop_handles() -> DesktopHandles {
         );
         handles
     }
+}
+
+pub fn is_native_desktop_icons_visible() -> bool {
+    let handles = find_desktop_handles();
+    if handles.list_view_hwnd.0.is_null() {
+        return false;
+    }
+    unsafe { IsWindowVisible(handles.list_view_hwnd).as_bool() }
 }
 
 pub fn set_native_desktop_icons_visible(visible: bool) {

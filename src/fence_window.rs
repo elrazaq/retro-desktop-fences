@@ -15,15 +15,15 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetClientRect, GetCursorPos, GetWindowRect, LoadCursorW, RegisterClassW,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TrackPopupMenu, CS_DBLCLKS, CS_HREDRAW,
-    CS_VREDRAW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, IDC_ARROW, LWA_ALPHA, MA_NOACTIVATE, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, SC_MINIMIZE, SIZE_MINIMIZED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONUP, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, IDC_ARROW,
+    LWA_ALPHA, MA_NOACTIVATE, MF_POPUP, MF_SEPARATOR, MF_STRING, SC_MINIMIZE, SIZE_MINIMIZED,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS,
+    WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const FENCE_CLASS_NAME: PCWSTR = w!("RetroDesktopFenceClass");
@@ -142,26 +142,44 @@ pub fn create_fence_windows(runtime: &mut AppRuntime) {
 
 pub fn set_hwnds_visible(hwnds: &[HWND], visible: bool) {
     FENCES_VISIBLE.store(visible, Ordering::Relaxed);
-    let has_owner = !find_desktop_handles().host_hwnd.0.is_null();
     for &hwnd in hwnds {
         unsafe {
             if visible {
-                if has_owner {
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                } else {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_BOTTOM,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
                 let _ = InvalidateRect(hwnd, None, false);
             } else {
                 let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+pub fn reattach_fences_to_desktop_host(hwnds: &[HWND]) {
+    let host = find_desktop_handles().host_hwnd;
+    if host.0.is_null() {
+        return;
+    }
+    for &hwnd in hwnds {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, host.0 as isize);
+            if FENCES_VISIBLE.load(Ordering::Relaxed) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
         }
     }
@@ -274,6 +292,7 @@ unsafe extern "system" fn fence_wnd_proc(
         }
         WM_WINDOWPOSCHANGING => {
             let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+            wp.hwndInsertAfter = HWND_BOTTOM;
             if FENCES_VISIBLE.load(Ordering::Relaxed) && (wp.flags.0 & SWP_HIDEWINDOW.0) != 0 {
                 wp.flags.0 &= !SWP_HIDEWINDOW.0;
             }

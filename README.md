@@ -1,17 +1,26 @@
+<div align="center">
+
 # Retro Desktop Fences
 
-A lightweight Windows 11 desktop icon organizer written in **Rust**, **Win32 API**, and **Direct2D** (~660 KB release binary).
+**A lightweight, retro/cyberpunk desktop icon organizer for Windows 11 — written in pure Rust, Win32 API, and Direct2D.**
 
-It hides the cluttered native Windows desktop icons (`SysListView32`) while running and groups your shortcuts and files into clean, draggable, retro/cyberpunk-styled containers (**Fences**) that sit at the bottom of the window Z-order on your desktop.
+![Retro Desktop Fences Preview](assets/preview.png)
 
-## Features
+</div>
 
-- **Ultra-Lightweight Native UI:** Built with pure Win32 + Direct2D (`windows` crate) — no Electron, no WebView2, minimal memory footprint.
-- **Always-On Desktop Layer:** Fences stay pinned at `HWND_BOTTOM` behind normal application windows, so they never get in the way of your workflow and never disappear on right-click.
-- **Real-Time Desktop Sync:** Scans both `%USERPROFILE%\Desktop` and `C:\Users\Public\Desktop` and watches for file additions, deletions, and renames via `ReadDirectoryChangesW`.
-- **Rule-Based Auto-Grouping + Manual Pinning:** Automatically categorizes icons by extension or keyword via `config.toml` (`GAMES`, `DEV & TOOLS`, `APPS & WEB`, `FILES & OTHERS`), or move any item manually via right-click -> **Move to Group**.
-- **Draggable, Resizable & Collapsible:** Drag the title bar to reposition, drag edges to resize, click `[-]` / `[+]` to collapse, or scroll with the mouse wheel. Layout changes are saved automatically.
-- **Safe Native Icon Restoration:** Automatically restores Windows' native desktop icons when you exit from the System Tray (or on unexpected panic).
+---
+
+## Why Retro Desktop Fences?
+
+- **Zero Bloat, Native Speed (~660 KB Binary):** Built directly on Win32 + Direct2D (`windows` crate) with no Electron, no WebView2, and minimal RAM/CPU overhead.
+- **Automatic Retro Pixel-Art Icons:** Converts standard Windows shortcuts (`.lnk`, `.url`, `.exe`, folders) on the fly into crisp pixel-art icons using nearest-neighbor scaling, Bayer 2x2 dithering, and a 16-color cyberpunk palette (toggleable anytime from the System Tray).
+- **Strictly Desktop-Layer Z-Order:** Pinned at `HWND_BOTTOM` and owned by the desktop host (`Progman` / `WorkerW`), so fences stay right above your wallpaper, never cover Explorer or other apps, and remain immune to **Show Desktop (`Win+D`)**.
+- **Sleep & Explorer-Restart Resilient:** Listens for `TaskbarCreated` and `WM_POWERBROADCAST` plus a 5-second watchdog so your tray icon and hidden native desktop icons automatically recover after long sleep or `explorer.exe` restarts.
+- **Real-Time Desktop Sync:** Watches `%USERPROFILE%\Desktop` and `C:\Users\Public\Desktop` via `ReadDirectoryChangesW` — files stay in their original folders and native desktop icons are safely restored on exit.
+- **Smart Grouping + Manual Control:** Auto-sorts shortcuts by extension or keyword in `config.toml`, or move any item manually via right-click -> **Move to Group**.
+- **Single-Instance & Auto-Start:** Guarded by a named Win32 mutex to prevent duplicate launches, with one-click **Start with Windows** (`HKCU\...\Run`) in the System Tray.
+
+---
 
 ## Building from Source
 
@@ -29,19 +38,29 @@ cargo build --release
 
 The compiled executable will be at `target/release/desktop-fences.exe`.
 
+---
+
 ## Usage
 
 1. Run `desktop-fences.exe`.
-2. A default `config.toml` is created next to the executable on first launch (see [config.example.toml](config.example.toml) for reference).
+2. A default `config.toml` is generated next to the executable on first launch (see [config.example.toml](config.example.toml)).
 3. **Interactions:**
    - **Double-click** an item to open/launch it.
    - **Right-click** an item for **Open**, **Open File Location**, **Move to Group**, or **Refresh Desktop**.
-   - **Drag** a fence header to move it; **drag** borders to resize it.
-   - **System Tray** icon right-click menu: **Hide/Show Fences**, **Show/Hide Windows Native Icons**, **Open config.toml**, **Reload Config & Desktop**, and **Exit (Restore Icons)**.
+   - **Drag** a fence header to move it; **drag** borders to resize; click `[-]` / `[+]` to collapse; **scroll** with the mouse wheel. Layout changes save automatically.
+   - **System Tray** right-click menu:
+     - **Hide / Show Fences**
+     - **Retro Icons: ON / OFF**
+     - **Show / Hide Windows Native Icons**
+     - **Start with Windows: ON / OFF**
+     - **Open config.toml** / **Reload Config & Desktop**
+     - **Exit (Restore Icons)**
+
+---
 
 ## Configuration
 
-Edit `config.toml` to customize colors, fonts, icon size, grid cell dimensions, and category rules:
+Customize colors, fonts, pixel grid, and category rules in `config.toml`:
 
 ```toml
 [theme]
@@ -50,6 +69,8 @@ border_color = "#FF00FF"
 header_bg_color = "#5E007A"
 font_family = "Consolas"
 icon_size = 36
+retro_icons = true
+retro_pixel_grid = 18
 
 [[fences]]
 id = "games"

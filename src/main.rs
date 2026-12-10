@@ -222,7 +222,7 @@ fn main() {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             MessageBoxW(
                 None,
-                w!("Retro Desktop Fences sudah berjalan."),
+                w!("Retro Desktop Fences is already running."),
                 w!("Retro Desktop Fences"),
                 MB_OK | MB_ICONINFORMATION,
             );

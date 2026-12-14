@@ -16,6 +16,9 @@ border_width = 1.5
 header_height = 24
 retro_icons = true
 retro_pixel_grid = 18
+hide_shortcut_overlay = true
+# Global uniform icon color scheme: "" / "off" / "default" for original colors, or "#RRGGBB" (e.g. "#00F0FF")
+icon_color_scheme = ""
 
 [[fences]]
 id = "games"
@@ -25,6 +28,8 @@ y = 16
 width = 360
 height = 270
 collapsed = false
+# Optional per-category override: "#RRGGBB" or "off" (overrides global icon_color_scheme)
+# icon_color_scheme = "#FF00FF"
 
 [fences.rules]
 extensions = [".url"]

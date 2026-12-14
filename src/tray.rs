@@ -9,9 +9,9 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, MF_SEPARATOR, MF_STRING,
-    SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, MF_CHECKED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD,
 };
 
 pub const TRAY_ICON_ID: u32 = 1;
@@ -23,6 +23,13 @@ pub const TRAY_CMD_RELOAD: usize = 3004;
 pub const TRAY_CMD_EXIT: usize = 3005;
 pub const TRAY_CMD_TOGGLE_RETRO: usize = 3006;
 pub const TRAY_CMD_TOGGLE_AUTOSTART: usize = 3007;
+pub const TRAY_CMD_TOGGLE_SHORTCUT_OVERLAY: usize = 3008;
+pub const TRAY_CMD_COLOR_OFF: usize = 3010;
+pub const TRAY_CMD_COLOR_CYAN: usize = 3011;
+pub const TRAY_CMD_COLOR_MAGENTA: usize = 3012;
+pub const TRAY_CMD_COLOR_MINT: usize = 3013;
+pub const TRAY_CMD_COLOR_AMBER: usize = 3014;
+pub const TRAY_CMD_COLOR_WHITE: usize = 3015;
 
 const RUN_KEY_PATH: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("RetroDesktopFences");
@@ -102,6 +109,8 @@ pub fn show_tray_menu(
     paused: bool,
     native_visible: bool,
     retro_icons: bool,
+    hide_shortcut_overlay: bool,
+    current_color_scheme: &str,
     autostart: bool,
 ) -> usize {
     unsafe {
@@ -124,6 +133,11 @@ pub fn show_tray_menu(
         } else {
             w!("Retro Icons: OFF")
         };
+        let shortcut_label = if hide_shortcut_overlay {
+            w!("Hide Shortcut Arrow: ON")
+        } else {
+            w!("Hide Shortcut Arrow: OFF")
+        };
         let autostart_label = if autostart {
             w!("Start with Windows: ON")
         } else {
@@ -132,6 +146,29 @@ pub fn show_tray_menu(
 
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_PAUSE, pause_label);
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_RETRO, retro_label);
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_SHORTCUT_OVERLAY, shortcut_label);
+
+        if let Ok(color_menu) = CreatePopupMenu() {
+            let trimmed = current_color_scheme.trim();
+            let is_off = trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("default")
+                || trimmed.eq_ignore_ascii_case("none");
+            let presets = [
+                (TRAY_CMD_COLOR_OFF, w!("Default (Off)"), is_off),
+                (TRAY_CMD_COLOR_CYAN, w!("Neon Cyan (#00F0FF)"), trimmed.eq_ignore_ascii_case("#00F0FF")),
+                (TRAY_CMD_COLOR_MAGENTA, w!("Neon Magenta (#FF00FF)"), trimmed.eq_ignore_ascii_case("#FF00FF")),
+                (TRAY_CMD_COLOR_MINT, w!("Cyber Mint (#34D399)"), trimmed.eq_ignore_ascii_case("#34D399")),
+                (TRAY_CMD_COLOR_AMBER, w!("Retro Amber (#FB923C)"), trimmed.eq_ignore_ascii_case("#FB923C")),
+                (TRAY_CMD_COLOR_WHITE, w!("Monochrome White (#FFFFFF)"), trimmed.eq_ignore_ascii_case("#FFFFFF")),
+            ];
+            for (cmd_id, label, checked) in presets {
+                let flags = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(color_menu, flags, cmd_id, label);
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, color_menu.0 as usize, w!("Icon Color Scheme"));
+        }
+
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_NATIVE, native_label);
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_TOGGLE_AUTOSTART, autostart_label);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);

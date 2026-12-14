@@ -1,13 +1,19 @@
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use windows::core::PCWSTR;
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
-use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+use windows::Win32::System::Com::{
+    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+};
+use windows::Win32::UI::Shell::{
+    ExtractIconExW, IShellLinkW, SHGetFileInfoW, ShellLink, SHFILEINFOW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGFI_LINKOVERLAY, SLGP_RAWPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[derive(Clone)]
 pub struct DecodedIcon {
@@ -121,9 +127,52 @@ pub fn apply_retro_style(src: &DecodedIcon, grid_size: u32) -> DecodedIcon {
     }
 }
 
+/// Applies a uniform monochrome/duotone tint to an icon while preserving alpha and internal contrast.
+pub fn apply_color_scheme(src: &DecodedIcon, target_rgb: (u8, u8, u8)) -> DecodedIcon {
+    let mut out = vec![0u8; src.bgra_premultiplied.len()];
+    let (tr, tg, tb) = (target_rgb.0 as f32, target_rgb.1 as f32, target_rgb.2 as f32);
+
+    for chunk in out.chunks_exact_mut(4).zip(src.bgra_premultiplied.chunks_exact(4)) {
+        let (dst, src_px) = chunk;
+        let a = src_px[3];
+        if a == 0 {
+            continue;
+        }
+        let af = a as f32 / 255.0;
+        let b = (src_px[0] as f32 / af).min(255.0);
+        let g = (src_px[1] as f32 / af).min(255.0);
+        let r = (src_px[2] as f32 / af).min(255.0);
+        let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+
+        let (nr, ng, nb) = if lum <= 0.85 {
+            let scale = 0.25 + 0.75 * (lum / 0.85);
+            (tr * scale, tg * scale, tb * scale)
+        } else {
+            let hi = ((lum - 0.85) / 0.15) * 0.35;
+            (
+                tr + (255.0 - tr) * hi,
+                tg + (255.0 - tg) * hi,
+                tb + (255.0 - tb) * hi,
+            )
+        };
+
+        // Re-premultiply by alpha for 32bppPBGRA
+        dst[0] = (nb * af).round().clamp(0.0, 255.0) as u8;
+        dst[1] = (ng * af).round().clamp(0.0, 255.0) as u8;
+        dst[2] = (nr * af).round().clamp(0.0, 255.0) as u8;
+        dst[3] = a;
+    }
+
+    DecodedIcon {
+        width: src.width,
+        height: src.height,
+        bgra_premultiplied: out,
+    }
+}
+
 pub struct IconCache {
     wic_factory: IWICImagingFactory,
-    cache: HashMap<PathBuf, DecodedIcon>,
+    cache: HashMap<(PathBuf, Option<(u8, u8, u8)>), DecodedIcon>,
 }
 
 impl IconCache {
@@ -138,25 +187,68 @@ impl IconCache {
         }
     }
 
-    pub fn get_or_load(&mut self, path: &Path, retro: bool, pixel_grid: u32) -> Option<&DecodedIcon> {
-        if !self.cache.contains_key(path) {
-            if let Some(decoded) = self.load_icon_from_shell(path) {
-                let final_icon = if retro {
+    pub fn get_or_load(
+        &mut self,
+        path: &Path,
+        retro: bool,
+        pixel_grid: u32,
+        hide_shortcut_overlay: bool,
+        color_scheme: Option<(u8, u8, u8)>,
+    ) -> Option<&DecodedIcon> {
+        let key = (path.to_path_buf(), color_scheme);
+        if !self.cache.contains_key(&key) {
+            if let Some(decoded) = self.load_icon_from_shell(path, hide_shortcut_overlay) {
+                let styled = if retro {
                     apply_retro_style(&decoded, pixel_grid)
                 } else {
                     decoded
                 };
-                self.cache.insert(path.to_path_buf(), final_icon);
+                let final_icon = match color_scheme {
+                    Some(rgb) => apply_color_scheme(&styled, rgb),
+                    None => styled,
+                };
+                self.cache.insert(key.clone(), final_icon);
             }
         }
-        self.cache.get(path)
+        self.cache.get(&key)
     }
 
     pub fn clear(&mut self) {
         self.cache.clear();
     }
 
-    fn load_icon_from_shell(&self, path: &Path) -> Option<DecodedIcon> {
+    fn load_icon_from_shell(&self, path: &Path, hide_shortcut_overlay: bool) -> Option<DecodedIcon> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        if hide_shortcut_overlay {
+            if ext == "lnk" {
+                if let Some(icon) = self.load_lnk_icon_without_overlay(path) {
+                    return Some(icon);
+                }
+            } else if ext == "url" {
+                if let Some(icon) = self.load_url_icon_without_overlay(path) {
+                    return Some(icon);
+                }
+            }
+        }
+
+        let is_shortcut = ext == "lnk" || ext == "url";
+        let mut flags = SHGFI_ICON | SHGFI_LARGEICON;
+        if !hide_shortcut_overlay && is_shortcut {
+            flags |= SHGFI_LINKOVERLAY;
+        }
+        self.load_shgetfileinfo_icon(path, flags)
+    }
+
+    fn load_shgetfileinfo_icon(
+        &self,
+        path: &Path,
+        flags: windows::Win32::UI::Shell::SHGFI_FLAGS,
+    ) -> Option<DecodedIcon> {
         let wide: Vec<u16> = path
             .to_string_lossy()
             .encode_utf16()
@@ -170,7 +262,7 @@ impl IconCache {
                 Default::default(),
                 Some(&mut shfi),
                 std::mem::size_of::<SHFILEINFOW>() as u32,
-                SHGFI_ICON | SHGFI_LARGEICON,
+                flags,
             );
 
             if res == 0 || shfi.hIcon.is_invalid() {
@@ -182,6 +274,84 @@ impl IconCache {
             let _ = DestroyIcon(hicon);
             result
         }
+    }
+
+    fn extract_icon_from_file(&self, icon_path: &str, icon_index: i32) -> Option<DecodedIcon> {
+        let expanded = expand_env_vars(icon_path.trim().trim_matches('"'));
+        if expanded.is_empty() {
+            return None;
+        }
+        let wide: Vec<u16> = expanded.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut large = HICON::default();
+            let count = ExtractIconExW(PCWSTR(wide.as_ptr()), icon_index, Some(&mut large), None, 1);
+            if count > 0 && !large.is_invalid() {
+                let result = self.hicon_to_bgra(large);
+                let _ = DestroyIcon(large);
+                return result;
+            }
+        }
+        self.load_shgetfileinfo_icon(Path::new(&expanded), SHGFI_ICON | SHGFI_LARGEICON)
+    }
+
+    fn load_lnk_icon_without_overlay(&self, path: &Path) -> Option<DecodedIcon> {
+        let wide: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let persist: IPersistFile = link.cast().ok()?;
+            persist.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+
+            let mut icon_buf = [0u16; 1024];
+            let mut icon_idx = 0i32;
+            if link.GetIconLocation(&mut icon_buf, &mut icon_idx).is_ok() {
+                let icon_path = utf16_buf_to_string(&icon_buf);
+                if !icon_path.is_empty() {
+                    if let Some(decoded) = self.extract_icon_from_file(&icon_path, icon_idx) {
+                        return Some(decoded);
+                    }
+                }
+            }
+
+            let mut target_buf = [0u16; 1024];
+            if link
+                .GetPath(&mut target_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+                .is_ok()
+            {
+                let target_path = utf16_buf_to_string(&target_buf);
+                if !target_path.is_empty() {
+                    let expanded = expand_env_vars(&target_path);
+                    if let Some(decoded) =
+                        self.load_shgetfileinfo_icon(Path::new(&expanded), SHGFI_ICON | SHGFI_LARGEICON)
+                    {
+                        return Some(decoded);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn load_url_icon_without_overlay(&self, path: &Path) -> Option<DecodedIcon> {
+        let content = fs::read_to_string(path).ok()?;
+        let mut icon_file: Option<String> = None;
+        let mut icon_index: i32 = 0;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("IconFile") {
+                    icon_file = Some(v.trim().to_string());
+                } else if k.trim().eq_ignore_ascii_case("IconIndex") {
+                    icon_index = v.trim().parse::<i32>().unwrap_or(0);
+                }
+            }
+        }
+        let file = icon_file?;
+        self.extract_icon_from_file(&file, icon_index)
     }
 
     unsafe fn hicon_to_bgra(
@@ -220,6 +390,37 @@ impl IconCache {
     }
 }
 
+fn utf16_buf_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn expand_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var_name = &after[..end];
+            if let Ok(val) = std::env::var(var_name) {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(var_name);
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +454,26 @@ mod tests {
         assert_eq!(retro.bgra_premultiplied[br + 2], 255); // R
         assert_eq!(retro.bgra_premultiplied[br + 1], 0);   // G
         assert_eq!(retro.bgra_premultiplied[br], 255);     // B
+    }
+
+    #[test]
+    fn test_apply_color_scheme_tints_and_preserves_alpha() {
+        let mut buf = vec![0u8; 2 * 2 * 4];
+        // Pixel 0: transparent; Pixel 1: bright white opaque
+        buf[4] = 255;
+        buf[5] = 255;
+        buf[6] = 255;
+        buf[7] = 255;
+        let src = DecodedIcon {
+            width: 2,
+            height: 2,
+            bgra_premultiplied: buf,
+        };
+        let tinted = apply_color_scheme(&src, (0, 240, 255));
+        assert_eq!(tinted.bgra_premultiplied[3], 0);
+        assert_eq!(tinted.bgra_premultiplied[7], 255);
+        // Cyan tint: blue and green high, red lower than blue/green
+        assert!(tinted.bgra_premultiplied[4] > tinted.bgra_premultiplied[6]);
+        assert!(tinted.bgra_premultiplied[5] > tinted.bgra_premultiplied[6]);
     }
 }

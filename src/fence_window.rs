@@ -18,9 +18,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, IDC_ARROW,
-    LWA_ALPHA, MA_NOACTIVATE, MF_POPUP, MF_SEPARATOR, MF_STRING, SC_MINIMIZE, SIZE_MINIMIZED,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS,
+    LWA_ALPHA, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, SC_MINIMIZE,
+    SIZE_MINIMIZED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_TOPALIGN, WINDOWPOS,
     WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_SYSCOMMAND,
     WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -35,6 +36,13 @@ pub static FENCES_VISIBLE: AtomicBool = AtomicBool::new(true);
 const CMD_OPEN: usize = 1001;
 const CMD_OPEN_LOC: usize = 1002;
 const CMD_REFRESH: usize = 1003;
+const CMD_CAT_COLOR_GLOBAL: usize = 1010;
+const CMD_CAT_COLOR_OFF: usize = 1011;
+const CMD_CAT_COLOR_CYAN: usize = 1012;
+const CMD_CAT_COLOR_MAGENTA: usize = 1013;
+const CMD_CAT_COLOR_MINT: usize = 1014;
+const CMD_CAT_COLOR_AMBER: usize = 1015;
+const CMD_CAT_COLOR_WHITE: usize = 1016;
 const CMD_MOVE_BASE: usize = 2000;
 
 pub struct FenceWindowState {
@@ -603,57 +611,119 @@ unsafe extern "system" fn fence_wnd_proc(
             let _ = GetClientRect(hwnd, &mut cr);
             let width = cr.right - cr.left;
 
-            let context_data: Option<(DesktopItem, Vec<(String, String)>, HWND, u32)> =
-                RUNTIME.with(|cell| {
-                    let borrow = cell.borrow();
-                    let rt = borrow.as_ref()?;
-                    let fw = rt.fences.get(&(hwnd.0 as isize))?;
-                    let fcfg = rt.config.fences.iter().find(|f| f.id == fw.fence_id)?;
-                    let fence_items = items_for_fence(&fw.fence_id, &rt.items, &rt.config);
-                    let idx =
-                        hit_test_item(rt, fcfg, width, mx, my, fw.scroll_y, fence_items.len())?;
-                    let groups: Vec<(String, String)> = rt
-                        .config
-                        .fences
-                        .iter()
-                        .map(|f| (f.id.clone(), f.title.clone()))
-                        .collect();
-                    Some((
-                        fence_items[idx].clone(),
-                        groups,
-                        rt.controller_hwnd,
-                        rt.msg_refresh,
-                    ))
-                });
+            let context_data: Option<(
+                String,
+                Option<String>,
+                Option<DesktopItem>,
+                Vec<(String, String)>,
+                HWND,
+                u32,
+            )> = RUNTIME.with(|cell| {
+                let borrow = cell.borrow();
+                let rt = borrow.as_ref()?;
+                let fw = rt.fences.get(&(hwnd.0 as isize))?;
+                let fcfg = rt.config.fences.iter().find(|f| f.id == fw.fence_id)?;
+                let fence_items = items_for_fence(&fw.fence_id, &rt.items, &rt.config);
+                let clicked_item =
+                    hit_test_item(rt, fcfg, width, mx, my, fw.scroll_y, fence_items.len())
+                        .map(|idx| fence_items[idx].clone());
+                let groups: Vec<(String, String)> = rt
+                    .config
+                    .fences
+                    .iter()
+                    .map(|f| (f.id.clone(), f.title.clone()))
+                    .collect();
+                Some((
+                    fcfg.id.clone(),
+                    fcfg.icon_color_scheme.clone(),
+                    clicked_item,
+                    groups,
+                    rt.controller_hwnd,
+                    rt.msg_refresh,
+                ))
+            });
 
-            if let Some((item, groups, ctrl_hwnd, msg_refresh)) = context_data {
+            if let Some((fence_id, cat_color, item_opt, groups, ctrl_hwnd, msg_refresh)) =
+                context_data
+            {
                 if let Ok(menu) = CreatePopupMenu() {
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open"));
-                    let _ =
-                        AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, w!("Open File Location"));
+                    if item_opt.is_some() {
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open"));
+                        let _ =
+                            AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, w!("Open File Location"));
 
-                    if let Ok(sub) = CreatePopupMenu() {
-                        for (i, (_gid, gtitle)) in groups.iter().enumerate() {
-                            let wide: Vec<u16> = gtitle
-                                .encode_utf16()
-                                .chain(std::iter::once(0))
-                                .collect();
+                        if let Ok(sub) = CreatePopupMenu() {
+                            for (i, (_gid, gtitle)) in groups.iter().enumerate() {
+                                let wide: Vec<u16> = gtitle
+                                    .encode_utf16()
+                                    .chain(std::iter::once(0))
+                                    .collect();
+                                let _ = AppendMenuW(
+                                    sub,
+                                    MF_STRING,
+                                    CMD_MOVE_BASE + i,
+                                    PCWSTR(wide.as_ptr()),
+                                );
+                            }
                             let _ = AppendMenuW(
-                                sub,
-                                MF_STRING,
-                                CMD_MOVE_BASE + i,
-                                PCWSTR(wide.as_ptr()),
+                                menu,
+                                MF_POPUP,
+                                sub.0 as usize,
+                                w!("Move to Group"),
                             );
+                        }
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                    }
+
+                    if let Ok(color_sub) = CreatePopupMenu() {
+                        let cur = cat_color.as_deref().unwrap_or("").trim();
+                        let presets = [
+                            (CMD_CAT_COLOR_GLOBAL, w!("Follow Global"), cur.is_empty()),
+                            (
+                                CMD_CAT_COLOR_OFF,
+                                w!("Default (Off)"),
+                                cur.eq_ignore_ascii_case("off")
+                                    || cur.eq_ignore_ascii_case("default")
+                                    || cur.eq_ignore_ascii_case("none"),
+                            ),
+                            (
+                                CMD_CAT_COLOR_CYAN,
+                                w!("Neon Cyan (#00F0FF)"),
+                                cur.eq_ignore_ascii_case("#00F0FF"),
+                            ),
+                            (
+                                CMD_CAT_COLOR_MAGENTA,
+                                w!("Neon Magenta (#FF00FF)"),
+                                cur.eq_ignore_ascii_case("#FF00FF"),
+                            ),
+                            (
+                                CMD_CAT_COLOR_MINT,
+                                w!("Cyber Mint (#34D399)"),
+                                cur.eq_ignore_ascii_case("#34D399"),
+                            ),
+                            (
+                                CMD_CAT_COLOR_AMBER,
+                                w!("Retro Amber (#FB923C)"),
+                                cur.eq_ignore_ascii_case("#FB923C"),
+                            ),
+                            (
+                                CMD_CAT_COLOR_WHITE,
+                                w!("Monochrome White (#FFFFFF)"),
+                                cur.eq_ignore_ascii_case("#FFFFFF"),
+                            ),
+                        ];
+                        for (cid, label, checked) in presets {
+                            let flags = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
+                            let _ = AppendMenuW(color_sub, flags, cid, label);
                         }
                         let _ = AppendMenuW(
                             menu,
                             MF_POPUP,
-                            sub.0 as usize,
-                            w!("Move to Group"),
+                            color_sub.0 as usize,
+                            w!("Category Icon Color"),
                         );
                     }
 
-                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                     let _ = AppendMenuW(menu, MF_STRING, CMD_REFRESH, w!("Refresh Desktop"));
 
                     let mut pt = POINT::default();
@@ -671,9 +741,13 @@ unsafe extern "system" fn fence_wnd_proc(
 
                     let cmd_id = cmd.0 as usize;
                     if cmd_id == CMD_OPEN {
-                        launch_item(hwnd, &item);
+                        if let Some(item) = item_opt {
+                            launch_item(hwnd, &item);
+                        }
                     } else if cmd_id == CMD_OPEN_LOC {
-                        open_item_location(hwnd, &item);
+                        if let Some(item) = item_opt {
+                            open_item_location(hwnd, &item);
+                        }
                     } else if cmd_id == CMD_REFRESH {
                         let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                             ctrl_hwnd,
@@ -681,18 +755,44 @@ unsafe extern "system" fn fence_wnd_proc(
                             WPARAM(0),
                             LPARAM(0),
                         );
-                    } else if cmd_id >= CMD_MOVE_BASE && cmd_id < CMD_MOVE_BASE + groups.len() {
-                        let target_id = groups[cmd_id - CMD_MOVE_BASE].0.clone();
+                    } else if (CMD_CAT_COLOR_GLOBAL..=CMD_CAT_COLOR_WHITE).contains(&cmd_id) {
+                        let next_cat_color = match cmd_id {
+                            CMD_CAT_COLOR_GLOBAL => None,
+                            CMD_CAT_COLOR_OFF => Some("off".to_string()),
+                            CMD_CAT_COLOR_CYAN => Some("#00F0FF".to_string()),
+                            CMD_CAT_COLOR_MAGENTA => Some("#FF00FF".to_string()),
+                            CMD_CAT_COLOR_MINT => Some("#34D399".to_string()),
+                            CMD_CAT_COLOR_AMBER => Some("#FB923C".to_string()),
+                            CMD_CAT_COLOR_WHITE => Some("#FFFFFF".to_string()),
+                            _ => None,
+                        };
                         RUNTIME.with(|cell| {
                             if let Some(rt) = cell.borrow_mut().as_mut() {
-                                rt.config.pinned_items.insert(
-                                    item.file_name.to_ascii_lowercase(),
-                                    target_id,
-                                );
+                                if let Some(f) =
+                                    rt.config.fences.iter_mut().find(|f| f.id == fence_id)
+                                {
+                                    f.icon_color_scheme = next_cat_color;
+                                }
                                 let _ = save_config(&rt.config);
+                                rt.icon_cache.clear();
+                                clear_all_bitmaps(rt);
                                 invalidate_all_fences(rt);
                             }
                         });
+                    } else if cmd_id >= CMD_MOVE_BASE && cmd_id < CMD_MOVE_BASE + groups.len() {
+                        if let Some(item) = item_opt {
+                            let target_id = groups[cmd_id - CMD_MOVE_BASE].0.clone();
+                            RUNTIME.with(|cell| {
+                                if let Some(rt) = cell.borrow_mut().as_mut() {
+                                    rt.config.pinned_items.insert(
+                                        item.file_name.to_ascii_lowercase(),
+                                        target_id,
+                                    );
+                                    let _ = save_config(&rt.config);
+                                    invalidate_all_fences(rt);
+                                }
+                            });
+                        }
                     }
                 }
             }

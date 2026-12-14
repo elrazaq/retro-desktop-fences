@@ -19,8 +19,10 @@ use crate::icon_loader::IconCache;
 use crate::renderer::D2DRenderer;
 use crate::tray::{
     add_tray_icon, is_autostart_enabled, remove_tray_icon, set_autostart_enabled, show_tray_menu,
-    TRAY_CMD_EXIT, TRAY_CMD_OPEN_CONFIG, TRAY_CMD_RELOAD, TRAY_CMD_TOGGLE_AUTOSTART,
-    TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE, TRAY_CMD_TOGGLE_RETRO,
+    TRAY_CMD_COLOR_AMBER, TRAY_CMD_COLOR_CYAN, TRAY_CMD_COLOR_MAGENTA, TRAY_CMD_COLOR_MINT,
+    TRAY_CMD_COLOR_OFF, TRAY_CMD_COLOR_WHITE, TRAY_CMD_EXIT, TRAY_CMD_OPEN_CONFIG, TRAY_CMD_RELOAD,
+    TRAY_CMD_TOGGLE_AUTOSTART, TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE,
+    TRAY_CMD_TOGGLE_RETRO, TRAY_CMD_TOGGLE_SHORTCUT_OVERLAY,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -36,10 +38,10 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MessageBoxW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    MB_ICONINFORMATION, MB_OK, MSG, SW_SHOWNORMAL, WM_APP, WM_DESTROY, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    MessageBoxW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, ShowWindow,
+    TranslateMessage, MB_ICONINFORMATION, MB_OK, MSG, SW_HIDE, SW_SHOWNORMAL, WM_APP, WM_DESTROY,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const WM_APP_ITEMS_UPDATED: u32 = WM_APP + 2;
@@ -51,6 +53,7 @@ const WATCHDOG_TIMER_ID: usize = 1;
 
 static HIDDEN_BY_USER: AtomicBool = AtomicBool::new(false);
 static NATIVE_VISIBLE: AtomicBool = AtomicBool::new(false);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static MSG_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 fn get_fence_hwnds() -> Vec<HWND> {
@@ -76,11 +79,52 @@ fn apply_fence_visibility() {
 }
 
 fn ensure_desktop_state_synced() {
+    if SHUTTING_DOWN.load(Ordering::Relaxed) {
+        return;
+    }
     if !NATIVE_VISIBLE.load(Ordering::Relaxed) && is_native_desktop_icons_visible() {
         set_native_desktop_icons_visible(false);
         let hwnds = get_fence_hwnds();
         reattach_fences_to_desktop_host(&hwnds);
     }
+}
+
+fn shutdown_app(hwnd: HWND) {
+    if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
+    }
+    remove_tray_icon(hwnd);
+    set_native_desktop_icons_visible(true);
+    // Destroy fence windows and release D2D/WIC COM resources before CoUninitialize
+    RUNTIME.with(|cell| {
+        if let Some(mut rt) = cell.borrow_mut().take() {
+            for (_, fw) in rt.fences.drain() {
+                unsafe {
+                    let _ = ShowWindow(fw.hwnd, SW_HIDE);
+                    let _ = DestroyWindow(fw.hwnd);
+                }
+            }
+        }
+    });
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        PostQuitMessage(0);
+    }
+}
+
+fn refresh_icon_appearance(update: impl FnOnce(&mut AppRuntime)) {
+    RUNTIME.with(|cell| {
+        if let Some(rt) = cell.borrow_mut().as_mut() {
+            update(rt);
+            let _ = save_config(&rt.config);
+            rt.icon_cache.clear();
+            clear_all_bitmaps(rt);
+            invalidate_all_fences(rt);
+        }
+    });
 }
 
 unsafe extern "system" fn controller_wnd_proc(
@@ -134,28 +178,60 @@ unsafe extern "system" fn controller_wnd_proc(
             if event == WM_RBUTTONUP {
                 let paused = HIDDEN_BY_USER.load(Ordering::Relaxed);
                 let native_vis = NATIVE_VISIBLE.load(Ordering::Relaxed);
-                let retro_icons = RUNTIME.with(|cell| {
+                let (retro_icons, hide_shortcut, color_scheme) = RUNTIME.with(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .map(|r| r.config.theme.retro_icons)
-                        .unwrap_or(true)
+                        .map(|r| {
+                            (
+                                r.config.theme.retro_icons,
+                                r.config.theme.hide_shortcut_overlay,
+                                r.config.theme.icon_color_scheme.clone(),
+                            )
+                        })
+                        .unwrap_or((true, true, String::new()))
                 });
                 let autostart = is_autostart_enabled();
-                let cmd = show_tray_menu(hwnd, paused, native_vis, retro_icons, autostart);
+                let cmd = show_tray_menu(
+                    hwnd,
+                    paused,
+                    native_vis,
+                    retro_icons,
+                    hide_shortcut,
+                    &color_scheme,
+                    autostart,
+                );
                 match cmd {
                     TRAY_CMD_TOGGLE_PAUSE => {
                         HIDDEN_BY_USER.store(!paused, Ordering::Relaxed);
                         apply_fence_visibility();
                     }
                     TRAY_CMD_TOGGLE_RETRO => {
-                        RUNTIME.with(|cell| {
-                            if let Some(rt) = cell.borrow_mut().as_mut() {
-                                rt.config.theme.retro_icons = !rt.config.theme.retro_icons;
-                                let _ = save_config(&rt.config);
-                                rt.icon_cache.clear();
-                                clear_all_bitmaps(rt);
-                                invalidate_all_fences(rt);
-                            }
+                        refresh_icon_appearance(|rt| {
+                            rt.config.theme.retro_icons = !rt.config.theme.retro_icons;
+                        });
+                    }
+                    TRAY_CMD_TOGGLE_SHORTCUT_OVERLAY => {
+                        refresh_icon_appearance(|rt| {
+                            rt.config.theme.hide_shortcut_overlay =
+                                !rt.config.theme.hide_shortcut_overlay;
+                        });
+                    }
+                    TRAY_CMD_COLOR_OFF
+                    | TRAY_CMD_COLOR_CYAN
+                    | TRAY_CMD_COLOR_MAGENTA
+                    | TRAY_CMD_COLOR_MINT
+                    | TRAY_CMD_COLOR_AMBER
+                    | TRAY_CMD_COLOR_WHITE => {
+                        let next_scheme = match cmd {
+                            TRAY_CMD_COLOR_CYAN => "#00F0FF",
+                            TRAY_CMD_COLOR_MAGENTA => "#FF00FF",
+                            TRAY_CMD_COLOR_MINT => "#34D399",
+                            TRAY_CMD_COLOR_AMBER => "#FB923C",
+                            TRAY_CMD_COLOR_WHITE => "#FFFFFF",
+                            _ => "",
+                        };
+                        refresh_icon_appearance(|rt| {
+                            rt.config.theme.icon_color_scheme = next_scheme.to_string();
                         });
                     }
                     TRAY_CMD_TOGGLE_NATIVE => {
@@ -194,10 +270,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         apply_fence_visibility();
                     }
                     TRAY_CMD_EXIT => {
-                        let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
-                        set_native_desktop_icons_visible(true);
-                        remove_tray_icon(hwnd);
-                        PostQuitMessage(0);
+                        shutdown_app(hwnd);
                     }
                     _ => {}
                 }
@@ -205,10 +278,7 @@ unsafe extern "system" fn controller_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            let _ = KillTimer(hwnd, WATCHDOG_TIMER_ID);
-            set_native_desktop_icons_visible(true);
-            remove_tray_icon(hwnd);
-            PostQuitMessage(0);
+            shutdown_app(hwnd);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -313,6 +383,9 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        RUNTIME.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
         CoUninitialize();
     }
 }

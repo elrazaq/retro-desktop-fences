@@ -5,7 +5,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
-    GetWindowThreadProcessId, IsChild, IsWindowVisible, PostMessageW, ShowWindow,
+    GetWindowThreadProcessId, IsChild, IsWindowVisible, PostMessageW, ShowWindowAsync,
     EVENT_SYSTEM_FOREGROUND, SW_HIDE, SW_SHOW, WINEVENT_OUTOFCONTEXT,
 };
 
@@ -71,7 +71,7 @@ pub fn set_native_desktop_icons_visible(visible: bool) {
     let handles = find_desktop_handles();
     if !handles.list_view_hwnd.0.is_null() {
         unsafe {
-            let _ = ShowWindow(
+            let _ = ShowWindowAsync(
                 handles.list_view_hwnd,
                 if visible { SW_SHOW } else { SW_HIDE },
             );

@@ -1,4 +1,4 @@
-use crate::config::{parse_hex_color, FenceConfig, ThemeConfig};
+use crate::config::{parse_hex_color, resolve_icon_color_scheme, FenceConfig, ThemeConfig};
 use crate::desktop_items::DesktopItem;
 use crate::icon_loader::IconCache;
 use std::collections::HashMap;
@@ -288,10 +288,13 @@ impl D2DRenderer {
 
                     // Ensure ID2D1Bitmap exists for this item
                     if !rt.bitmaps.contains_key(&item.full_path) {
+                        let color_scheme = resolve_icon_color_scheme(theme, fence);
                         if let Some(decoded) = icon_cache.get_or_load(
                             &item.full_path,
                             theme.retro_icons,
                             theme.retro_pixel_grid,
+                            theme.hide_shortcut_overlay,
+                            color_scheme,
                         ) {
                             let bmp_props = D2D1_BITMAP_PROPERTIES {
                                 pixelFormat: D2D1_PIXEL_FORMAT {

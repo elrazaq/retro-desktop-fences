@@ -24,6 +24,8 @@ pub struct ThemeConfig {
     pub header_height: i32,
     pub retro_icons: bool,
     pub retro_pixel_grid: u32,
+    pub hide_shortcut_overlay: bool,
+    pub icon_color_scheme: String,
 }
 
 impl Default for ThemeConfig {
@@ -46,6 +48,8 @@ impl Default for ThemeConfig {
             header_height: 24,
             retro_icons: true,
             retro_pixel_grid: 18,
+            hide_shortcut_overlay: true,
+            icon_color_scheme: String::new(),
         }
     }
 }
@@ -68,6 +72,8 @@ pub struct FenceConfig {
     pub height: i32,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default)]
+    pub icon_color_scheme: Option<String>,
     #[serde(default)]
     pub rules: RuleConfig,
 }
@@ -94,6 +100,7 @@ impl Default for AppConfig {
                     width: 360,
                     height: 270,
                     collapsed: false,
+                    icon_color_scheme: None,
                     rules: RuleConfig {
                         extensions: vec![".url".to_string()],
                         keywords: vec![
@@ -122,6 +129,7 @@ impl Default for AppConfig {
                     width: 360,
                     height: 240,
                     collapsed: false,
+                    icon_color_scheme: None,
                     rules: RuleConfig {
                         extensions: vec![".bat", ".cmd", ".ps1", ".py", ".rs"]
                             .into_iter()
@@ -156,6 +164,7 @@ impl Default for AppConfig {
                     width: 360,
                     height: 210,
                     collapsed: false,
+                    icon_color_scheme: None,
                     rules: RuleConfig {
                         extensions: vec![],
                         keywords: vec![
@@ -187,6 +196,7 @@ impl Default for AppConfig {
                     width: 360,
                     height: 180,
                     collapsed: false,
+                    icon_color_scheme: None,
                     rules: RuleConfig {
                         extensions: vec![],
                         keywords: vec![],
@@ -226,6 +236,37 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
     let path = config_path();
     let serialized = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     fs::write(path, serialized).map_err(|e| e.to_string())
+}
+
+/// Parses `#RRGGBB` or `#RRGGBBAA` into `(R, G, B)` bytes, returning `None` for off/default/invalid.
+pub fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("default")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+    let s = trimmed.trim_start_matches('#');
+    if s.len() != 6 && s.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// Resolves the effective icon color scheme for a fence: category override wins over global theme.
+pub fn resolve_icon_color_scheme(theme: &ThemeConfig, fence: &FenceConfig) -> Option<(u8, u8, u8)> {
+    if let Some(cat) = fence.icon_color_scheme.as_deref() {
+        let trimmed = cat.trim();
+        if !trimmed.is_empty() {
+            return parse_hex_rgb(trimmed);
+        }
+    }
+    parse_hex_rgb(&theme.icon_color_scheme)
 }
 
 /// Parses `#RRGGBB` or `#RRGGBBAA` into Direct2D `D2D1_COLOR_F`.
@@ -284,5 +325,24 @@ mod tests {
         let parsed: AppConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed.fences.len(), cfg.fences.len());
         assert_eq!(parsed.fences[0].id, "games");
+    }
+
+    #[test]
+    fn test_resolve_icon_color_scheme() {
+        let mut theme = ThemeConfig::default();
+        let mut fence = AppConfig::default().fences.remove(0);
+
+        assert_eq!(resolve_icon_color_scheme(&theme, &fence), None);
+
+        theme.icon_color_scheme = "#00F0FF".to_string();
+        assert_eq!(resolve_icon_color_scheme(&theme, &fence), Some((0, 240, 255)));
+
+        // Category override to a different color
+        fence.icon_color_scheme = Some("#FF00FF".to_string());
+        assert_eq!(resolve_icon_color_scheme(&theme, &fence), Some((255, 0, 255)));
+
+        // Category override to off/default disables global scheme for this fence
+        fence.icon_color_scheme = Some("off".to_string());
+        assert_eq!(resolve_icon_color_scheme(&theme, &fence), None);
     }
 }

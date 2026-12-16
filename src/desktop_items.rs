@@ -16,6 +16,8 @@ use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop, SHGetK
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+pub const RECYCLE_BIN_URI: &str = "shell:RecycleBinFolder";
+
 #[derive(Debug, Clone)]
 pub struct DesktopItem {
     pub display_name: String,
@@ -119,6 +121,16 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
             .to_ascii_lowercase()
             .cmp(&b.display_name.to_ascii_lowercase())
     });
+    items.insert(
+        0,
+        DesktopItem {
+            display_name: "Recycle Bin".to_string(),
+            file_name: "Recycle Bin".to_string(),
+            full_path: PathBuf::from(RECYCLE_BIN_URI),
+            extension: String::new(),
+            is_dir: true,
+        },
+    );
     items
 }
 

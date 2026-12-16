@@ -1,3 +1,4 @@
+use crate::desktop_items::RECYCLE_BIN_URI;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,11 +8,12 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+    CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
 };
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, IShellLinkW, SHGetFileInfoW, ShellLink, SHFILEINFOW, SHGFI_ICON,
-    SHGFI_LARGEICON, SHGFI_LINKOVERLAY, SLGP_RAWPATH,
+    ExtractIconExW, FOLDERID_RecycleBinFolder, IShellLinkW, SHGetFileInfoW,
+    SHGetKnownFolderIDList, ShellLink, KF_FLAG_DEFAULT, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_LINKOVERLAY, SHGFI_PIDL, SLGP_RAWPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -218,6 +220,10 @@ impl IconCache {
     }
 
     fn load_icon_from_shell(&self, path: &Path, hide_shortcut_overlay: bool) -> Option<DecodedIcon> {
+        if path == Path::new(RECYCLE_BIN_URI) {
+            return self.load_recycle_bin_icon();
+        }
+
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -242,6 +248,31 @@ impl IconCache {
             flags |= SHGFI_LINKOVERLAY;
         }
         self.load_shgetfileinfo_icon(path, flags)
+    }
+
+    fn load_recycle_bin_icon(&self) -> Option<DecodedIcon> {
+        unsafe {
+            let pidl =
+                SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)
+                    .ok()?;
+            let mut shfi = SHFILEINFOW::default();
+            let res = SHGetFileInfoW(
+                PCWSTR(pidl as *const u16),
+                Default::default(),
+                Some(&mut shfi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            CoTaskMemFree(Some(pidl as *const _));
+
+            if res == 0 || shfi.hIcon.is_invalid() {
+                return None;
+            }
+            let hicon = shfi.hIcon;
+            let result = self.hicon_to_bgra(hicon);
+            let _ = DestroyIcon(hicon);
+            result
+        }
     }
 
     fn load_shgetfileinfo_icon(

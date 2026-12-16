@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 pub const GRID_PADDING: i32 = 10;
 
+#[derive(Clone)]
 pub struct D2DRenderer {
     d2d_factory: ID2D1Factory,
     dwrite_factory: IDWriteFactory,
@@ -57,6 +58,10 @@ impl D2DRenderer {
                 dwrite_factory,
             })
         }
+    }
+
+    pub fn factories(&self) -> (&ID2D1Factory, &IDWriteFactory) {
+        (&self.d2d_factory, &self.dwrite_factory)
     }
 
     pub fn create_fence_target(&self, theme: &ThemeConfig) -> Result<FenceRenderTarget, windows::core::Error> {

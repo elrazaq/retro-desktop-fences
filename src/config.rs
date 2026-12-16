@@ -2,7 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +30,11 @@ pub struct ThemeConfig {
     pub retro_pixel_grid: u32,
     pub hide_shortcut_overlay: bool,
     pub icon_color_scheme: String,
+    pub menu_theme: String,
+    pub menu_bg_color: String,
+    pub menu_text_color: String,
+    pub menu_hover_color: String,
+    pub menu_border_color: String,
 }
 
 impl Default for ThemeConfig {
@@ -50,6 +59,11 @@ impl Default for ThemeConfig {
             retro_pixel_grid: 18,
             hide_shortcut_overlay: true,
             icon_color_scheme: String::new(),
+            menu_theme: "auto".to_string(),
+            menu_bg_color: String::new(),
+            menu_text_color: String::new(),
+            menu_hover_color: String::new(),
+            menu_border_color: String::new(),
         }
     }
 }
@@ -267,6 +281,100 @@ pub fn resolve_icon_color_scheme(theme: &ThemeConfig, fence: &FenceConfig) -> Op
         }
     }
     parse_hex_rgb(&theme.icon_color_scheme)
+}
+
+/// Returns `true` if Windows Apps dark mode is active (`AppsUseLightTheme == 0`).
+pub fn is_windows_dark_mode() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return true;
+        }
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("AppsUseLightTheme"),
+            None,
+            None,
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok {
+            val == 0
+        } else {
+            true
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedMenuColors {
+    pub bg: D2D1_COLOR_F,
+    pub text: D2D1_COLOR_F,
+    pub muted_text: D2D1_COLOR_F,
+    pub hover: D2D1_COLOR_F,
+    pub border: D2D1_COLOR_F,
+    pub separator: D2D1_COLOR_F,
+    pub danger_hover: D2D1_COLOR_F,
+}
+
+pub fn resolve_menu_colors(theme: &ThemeConfig) -> ResolvedMenuColors {
+    let mode = theme.menu_theme.trim().to_ascii_lowercase();
+    let use_dark = match mode.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => is_windows_dark_mode(),
+    };
+
+    let (def_bg, def_text, def_muted, def_hover, def_border, def_sep) = if use_dark {
+        (
+            "#181224F2",
+            "#F3E8FF",
+            "#A78BFA",
+            "#5E007ACC",
+            "#A855F7",
+            "#FFFFFF22",
+        )
+    } else {
+        (
+            "#F8FAFCF5",
+            "#0F172A",
+            "#64748B",
+            "#E2E8F0FF",
+            "#CBD5E1",
+            "#0F172A1A",
+        )
+    };
+
+    let pick = |custom: &str, fallback: &str| -> D2D1_COLOR_F {
+        let t = custom.trim();
+        if t.is_empty() {
+            parse_hex_color(fallback)
+        } else {
+            parse_hex_color(t)
+        }
+    };
+
+    ResolvedMenuColors {
+        bg: pick(&theme.menu_bg_color, def_bg),
+        text: pick(&theme.menu_text_color, def_text),
+        muted_text: parse_hex_color(def_muted),
+        hover: pick(&theme.menu_hover_color, def_hover),
+        border: pick(&theme.menu_border_color, def_border),
+        separator: parse_hex_color(def_sep),
+        danger_hover: parse_hex_color("#EF444440"),
+    }
 }
 
 /// Parses `#RRGGBB` or `#RRGGBBAA` into Direct2D `D2D1_COLOR_F`.

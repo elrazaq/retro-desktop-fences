@@ -1,30 +1,36 @@
 use crate::config::{save_config, AppConfig, FenceConfig};
+use crate::context_menu::{show_custom_menu, MenuEntry};
 use crate::desktop_focus::find_desktop_handles;
-use crate::desktop_items::{assign_fence, DesktopItem};
+use crate::desktop_items::{assign_fence, DesktopItem, RECYCLE_BIN_URI};
 use crate::icon_loader::IconCache;
 use crate::renderer::{D2DRenderer, FenceRenderTarget, GRID_PADDING};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DELETE,
+};
+use windows::Win32::UI::Shell::{
+    SHEmptyRecycleBinW, SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FO_DELETE, SHFILEOPSTRUCTW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetClientRect, GetCursorPos, GetWindowRect, LoadCursorW, RegisterClassW,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindowRect,
+    LoadCursorW, PostMessageW, RegisterClassW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, IDC_ARROW,
-    LWA_ALPHA, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, SC_MINIMIZE,
+    LWA_ALPHA, MA_ACTIVATE, MA_NOACTIVATE, SC_MINIMIZE,
     SIZE_MINIMIZED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_TOPALIGN, WINDOWPOS,
-    WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_SYSCOMMAND,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPOS,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE,
+    WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const FENCE_CLASS_NAME: PCWSTR = w!("RetroDesktopFenceClass");
@@ -36,6 +42,8 @@ pub static FENCES_VISIBLE: AtomicBool = AtomicBool::new(true);
 const CMD_OPEN: usize = 1001;
 const CMD_OPEN_LOC: usize = 1002;
 const CMD_REFRESH: usize = 1003;
+const CMD_EMPTY_RECYCLE_BIN: usize = 1004;
+const CMD_DELETE_SHORTCUT: usize = 1005;
 const CMD_CAT_COLOR_GLOBAL: usize = 1010;
 const CMD_CAT_COLOR_OFF: usize = 1011;
 const CMD_CAT_COLOR_CYAN: usize = 1012;
@@ -112,7 +120,7 @@ pub fn create_fence_windows(runtime: &mut AppRuntime) {
 
         unsafe {
             let Ok(hwnd) = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 FENCE_CLASS_NAME,
                 PCWSTR(title_wide.as_ptr()),
                 WS_POPUP,
@@ -284,6 +292,32 @@ fn open_item_location(hwnd: HWND, item: &DesktopItem) {
     }
 }
 
+fn delete_desktop_item(hwnd: HWND, item: &DesktopItem, ctrl_hwnd: HWND, msg_refresh: u32) {
+    if item.full_path == Path::new(RECYCLE_BIN_URI) {
+        return;
+    }
+    // Double-null-terminated path required by SHFILEOPSTRUCTW::pFrom
+    let mut from_wide: Vec<u16> = item
+        .full_path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain([0u16, 0u16])
+        .collect();
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd,
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from_wide.as_mut_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: FOF_ALLOWUNDO.0 as u16,
+        ..Default::default()
+    };
+    unsafe {
+        if SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() {
+            let _ = PostMessageW(ctrl_hwnd, msg_refresh, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 unsafe extern "system" fn fence_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -291,7 +325,15 @@ unsafe extern "system" fn fence_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => {
+            let mouse_msg = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            if mouse_msg == WM_RBUTTONDOWN {
+                LRESULT(MA_NOACTIVATE as isize)
+            } else {
+                LRESULT(MA_ACTIVATE as isize)
+            }
+        }
         WM_SYSCOMMAND => {
             if (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize {
                 return LRESULT(0);
@@ -579,7 +621,25 @@ unsafe extern "system" fn fence_wnd_proc(
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            let _ = SetFocus(hwnd);
             let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 == VK_DELETE.0 as usize {
+                let target: Option<(DesktopItem, HWND, u32)> = RUNTIME.with(|cell| {
+                    let borrow = cell.borrow();
+                    let rt = borrow.as_ref()?;
+                    let fw = rt.fences.get(&(hwnd.0 as isize))?;
+                    let idx = fw.selected_idx?;
+                    let fence_items = items_for_fence(&fw.fence_id, &rt.items, &rt.config);
+                    let item = (*fence_items.get(idx)?).clone();
+                    Some((item, rt.controller_hwnd, rt.msg_refresh))
+                });
+                if let Some((item, ctrl_hwnd, msg_refresh)) = target {
+                    delete_desktop_item(hwnd, &item, ctrl_hwnd, msg_refresh);
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
@@ -613,6 +673,7 @@ unsafe extern "system" fn fence_wnd_proc(
 
             let context_data: Option<(
                 String,
+                String,
                 Option<String>,
                 Option<DesktopItem>,
                 Vec<(String, String)>,
@@ -635,6 +696,7 @@ unsafe extern "system" fn fence_wnd_proc(
                     .collect();
                 Some((
                     fcfg.id.clone(),
+                    fcfg.title.clone(),
                     fcfg.icon_color_scheme.clone(),
                     clicked_item,
                     groups,
@@ -643,103 +705,148 @@ unsafe extern "system" fn fence_wnd_proc(
                 ))
             });
 
-            if let Some((fence_id, cat_color, item_opt, groups, ctrl_hwnd, msg_refresh)) =
+            if let Some((fence_id, fence_title, cat_color, item_opt, groups, ctrl_hwnd, msg_refresh)) =
                 context_data
             {
-                if let Ok(menu) = CreatePopupMenu() {
-                    if item_opt.is_some() {
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open"));
-                        let _ =
-                            AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, w!("Open File Location"));
-
-                        if let Ok(sub) = CreatePopupMenu() {
-                            for (i, (_gid, gtitle)) in groups.iter().enumerate() {
-                                let wide: Vec<u16> = gtitle
-                                    .encode_utf16()
-                                    .chain(std::iter::once(0))
-                                    .collect();
-                                let _ = AppendMenuW(
-                                    sub,
-                                    MF_STRING,
-                                    CMD_MOVE_BASE + i,
-                                    PCWSTR(wide.as_ptr()),
-                                );
-                            }
-                            let _ = AppendMenuW(
-                                menu,
-                                MF_POPUP,
-                                sub.0 as usize,
-                                w!("Move to Group"),
-                            );
-                        }
-                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                let mut entries: Vec<MenuEntry> = Vec::new();
+                if let Some(ref item) = item_opt {
+                    let is_recycle = item.full_path == Path::new(RECYCLE_BIN_URI);
+                    entries.push(MenuEntry::Header(item.display_name.clone()));
+                    entries.push(MenuEntry::Item {
+                        id: CMD_OPEN,
+                        label: "Open".to_string(),
+                        checked: false,
+                        danger: false,
+                        children: Vec::new(),
+                    });
+                    if is_recycle {
+                        entries.push(MenuEntry::Item {
+                            id: CMD_EMPTY_RECYCLE_BIN,
+                            label: "Empty Recycle Bin".to_string(),
+                            checked: false,
+                            danger: true,
+                            children: Vec::new(),
+                        });
+                    } else {
+                        entries.push(MenuEntry::Item {
+                            id: CMD_OPEN_LOC,
+                            label: "Open File Location".to_string(),
+                            checked: false,
+                            danger: false,
+                            children: Vec::new(),
+                        });
+                        entries.push(MenuEntry::Item {
+                            id: CMD_DELETE_SHORTCUT,
+                            label: "Delete Shortcut (Del)".to_string(),
+                            checked: false,
+                            danger: true,
+                            children: Vec::new(),
+                        });
                     }
+                    let move_children: Vec<MenuEntry> = groups
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_gid, gtitle))| MenuEntry::Item {
+                            id: CMD_MOVE_BASE + i,
+                            label: gtitle.clone(),
+                            checked: false,
+                            danger: false,
+                            children: Vec::new(),
+                        })
+                        .collect();
+                    entries.push(MenuEntry::Item {
+                        id: 0,
+                        label: "Move to Group".to_string(),
+                        checked: false,
+                        danger: false,
+                        children: move_children,
+                    });
+                    entries.push(MenuEntry::Separator);
+                } else {
+                    entries.push(MenuEntry::Header(fence_title));
+                }
 
-                    if let Ok(color_sub) = CreatePopupMenu() {
-                        let cur = cat_color.as_deref().unwrap_or("").trim();
-                        let presets = [
-                            (CMD_CAT_COLOR_GLOBAL, w!("Follow Global"), cur.is_empty()),
-                            (
-                                CMD_CAT_COLOR_OFF,
-                                w!("Default (Off)"),
-                                cur.eq_ignore_ascii_case("off")
-                                    || cur.eq_ignore_ascii_case("default")
-                                    || cur.eq_ignore_ascii_case("none"),
-                            ),
-                            (
-                                CMD_CAT_COLOR_CYAN,
-                                w!("Neon Cyan (#00F0FF)"),
-                                cur.eq_ignore_ascii_case("#00F0FF"),
-                            ),
-                            (
-                                CMD_CAT_COLOR_MAGENTA,
-                                w!("Neon Magenta (#FF00FF)"),
-                                cur.eq_ignore_ascii_case("#FF00FF"),
-                            ),
-                            (
-                                CMD_CAT_COLOR_MINT,
-                                w!("Cyber Mint (#34D399)"),
-                                cur.eq_ignore_ascii_case("#34D399"),
-                            ),
-                            (
-                                CMD_CAT_COLOR_AMBER,
-                                w!("Retro Amber (#FB923C)"),
-                                cur.eq_ignore_ascii_case("#FB923C"),
-                            ),
-                            (
-                                CMD_CAT_COLOR_WHITE,
-                                w!("Monochrome White (#FFFFFF)"),
-                                cur.eq_ignore_ascii_case("#FFFFFF"),
-                            ),
-                        ];
-                        for (cid, label, checked) in presets {
-                            let flags = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
-                            let _ = AppendMenuW(color_sub, flags, cid, label);
-                        }
-                        let _ = AppendMenuW(
-                            menu,
-                            MF_POPUP,
-                            color_sub.0 as usize,
-                            w!("Category Icon Color"),
-                        );
-                    }
+                let cur = cat_color.as_deref().unwrap_or("").trim();
+                let color_children = vec![
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_GLOBAL,
+                        label: "Follow Global".to_string(),
+                        checked: cur.is_empty(),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_OFF,
+                        label: "Default (Off)".to_string(),
+                        checked: cur.eq_ignore_ascii_case("off")
+                            || cur.eq_ignore_ascii_case("default")
+                            || cur.eq_ignore_ascii_case("none"),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_CYAN,
+                        label: "Neon Cyan (#00F0FF)".to_string(),
+                        checked: cur.eq_ignore_ascii_case("#00F0FF"),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_MAGENTA,
+                        label: "Neon Magenta (#FF00FF)".to_string(),
+                        checked: cur.eq_ignore_ascii_case("#FF00FF"),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_MINT,
+                        label: "Cyber Mint (#34D399)".to_string(),
+                        checked: cur.eq_ignore_ascii_case("#34D399"),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_AMBER,
+                        label: "Retro Amber (#FB923C)".to_string(),
+                        checked: cur.eq_ignore_ascii_case("#FB923C"),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                    MenuEntry::Item {
+                        id: CMD_CAT_COLOR_WHITE,
+                        label: "Monochrome White (#FFFFFF)".to_string(),
+                        checked: cur.eq_ignore_ascii_case("#FFFFFF"),
+                        danger: false,
+                        children: Vec::new(),
+                    },
+                ];
+                entries.push(MenuEntry::Item {
+                    id: 0,
+                    label: "Category Icon Color".to_string(),
+                    checked: false,
+                    danger: false,
+                    children: color_children,
+                });
+                entries.push(MenuEntry::Item {
+                    id: CMD_REFRESH,
+                    label: "Refresh Desktop".to_string(),
+                    checked: false,
+                    danger: false,
+                    children: Vec::new(),
+                });
 
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_REFRESH, w!("Refresh Desktop"));
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let menu_ctx = RUNTIME.with(|cell| {
+                    let borrow = cell.borrow();
+                    let rt = borrow.as_ref()?;
+                    Some((rt.renderer.clone(), rt.config.theme.clone()))
+                });
+                let selected_cmd = menu_ctx.and_then(|(renderer, theme)| {
+                    show_custom_menu(ctrl_hwnd, &renderer, &theme, pt, entries)
+                });
 
-                    let mut pt = POINT::default();
-                    let _ = GetCursorPos(&mut pt);
-                    let cmd = TrackPopupMenu(
-                        menu,
-                        TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
-                        pt.x,
-                        pt.y,
-                        0,
-                        hwnd,
-                        None,
-                    );
-                    let _ = DestroyMenu(menu);
-
-                    let cmd_id = cmd.0 as usize;
+                if let Some(cmd_id) = selected_cmd {
                     if cmd_id == CMD_OPEN {
                         if let Some(item) = item_opt {
                             launch_item(hwnd, &item);
@@ -748,13 +855,21 @@ unsafe extern "system" fn fence_wnd_proc(
                         if let Some(item) = item_opt {
                             open_item_location(hwnd, &item);
                         }
+                    } else if cmd_id == CMD_DELETE_SHORTCUT {
+                        if let Some(item) = item_opt {
+                            delete_desktop_item(hwnd, &item, ctrl_hwnd, msg_refresh);
+                        }
+                    } else if cmd_id == CMD_EMPTY_RECYCLE_BIN {
+                        let _ = SHEmptyRecycleBinW(hwnd, None, 0);
+                        RUNTIME.with(|cell| {
+                            if let Some(rt) = cell.borrow_mut().as_mut() {
+                                rt.icon_cache.clear();
+                                clear_all_bitmaps(rt);
+                                invalidate_all_fences(rt);
+                            }
+                        });
                     } else if cmd_id == CMD_REFRESH {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                            ctrl_hwnd,
-                            msg_refresh,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
+                        let _ = PostMessageW(ctrl_hwnd, msg_refresh, WPARAM(0), LPARAM(0));
                     } else if (CMD_CAT_COLOR_GLOBAL..=CMD_CAT_COLOR_WHITE).contains(&cmd_id) {
                         let next_cat_color = match cmd_id {
                             CMD_CAT_COLOR_GLOBAL => None,

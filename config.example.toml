@@ -19,6 +19,13 @@ retro_pixel_grid = 18
 hide_shortcut_overlay = true
 # Global uniform icon color scheme: "" / "off" / "default" for original colors, or "#RRGGBB" (e.g. "#00F0FF")
 icon_color_scheme = ""
+# Right-click menu theme: "auto" (follows Windows dark/light), "dark", "light", or "custom"
+menu_theme = "auto"
+# Optional custom menu colors (override active menu_theme when non-empty)
+# menu_bg_color = "#181224F2"
+# menu_text_color = "#F3E8FF"
+# menu_hover_color = "#5E007ACC"
+# menu_border_color = "#A855F7"
 
 [[fences]]
 id = "games"

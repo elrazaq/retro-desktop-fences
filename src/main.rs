@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod context_menu;
 mod desktop_focus;
 mod desktop_items;
 mod fence_window;
@@ -21,14 +22,14 @@ use crate::tray::{
     add_tray_icon, is_autostart_enabled, remove_tray_icon, set_autostart_enabled, show_tray_menu,
     TRAY_CMD_COLOR_AMBER, TRAY_CMD_COLOR_CYAN, TRAY_CMD_COLOR_MAGENTA, TRAY_CMD_COLOR_MINT,
     TRAY_CMD_COLOR_OFF, TRAY_CMD_COLOR_WHITE, TRAY_CMD_EXIT, TRAY_CMD_OPEN_CONFIG, TRAY_CMD_RELOAD,
-    TRAY_CMD_TOGGLE_AUTOSTART, TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE,
+    TRAY_CMD_RESTART, TRAY_CMD_TOGGLE_AUTOSTART, TRAY_CMD_TOGGLE_NATIVE, TRAY_CMD_TOGGLE_PAUSE,
     TRAY_CMD_TOGGLE_RETRO, TRAY_CMD_TOGGLE_SHORTCUT_OVERLAY,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -55,6 +56,7 @@ static HIDDEN_BY_USER: AtomicBool = AtomicBool::new(false);
 static NATIVE_VISIBLE: AtomicBool = AtomicBool::new(false);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static MSG_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static MUTEX_HANDLE: AtomicUsize = AtomicUsize::new(0);
 
 fn get_fence_hwnds() -> Vec<HWND> {
     RUNTIME.with(|cell| {
@@ -265,9 +267,21 @@ unsafe extern "system" fn controller_wnd_proc(
                                 rt.items = scan_desktop_items();
                                 rt.icon_cache.clear();
                                 create_fence_windows(rt);
+                                invalidate_all_fences(rt);
                             }
                         });
+                        ensure_desktop_state_synced();
                         apply_fence_visibility();
+                    }
+                    TRAY_CMD_RESTART => {
+                        let raw_mutex = MUTEX_HANDLE.swap(0, Ordering::SeqCst);
+                        if raw_mutex != 0 {
+                            let _ = CloseHandle(HANDLE(raw_mutex as *mut _));
+                        }
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).spawn();
+                        }
+                        shutdown_app(hwnd);
                     }
                     TRAY_CMD_EXIT => {
                         shutdown_app(hwnd);
@@ -297,6 +311,9 @@ fn main() {
                 MB_OK | MB_ICONINFORMATION,
             );
             return;
+        }
+        if let Ok(h) = handle {
+            MUTEX_HANDLE.store(h.0 as usize, Ordering::SeqCst);
         }
         handle
     };

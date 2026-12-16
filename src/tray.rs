@@ -24,6 +24,7 @@ pub const TRAY_CMD_EXIT: usize = 3005;
 pub const TRAY_CMD_TOGGLE_RETRO: usize = 3006;
 pub const TRAY_CMD_TOGGLE_AUTOSTART: usize = 3007;
 pub const TRAY_CMD_TOGGLE_SHORTCUT_OVERLAY: usize = 3008;
+pub const TRAY_CMD_RESTART: usize = 3009;
 pub const TRAY_CMD_COLOR_OFF: usize = 3010;
 pub const TRAY_CMD_COLOR_CYAN: usize = 3011;
 pub const TRAY_CMD_COLOR_MAGENTA: usize = 3012;
@@ -174,6 +175,7 @@ pub fn show_tray_menu(
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_OPEN_CONFIG, w!("Open config.toml"));
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_RELOAD, w!("Reload Config & Desktop"));
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_RESTART, w!("Restart App"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT, w!("Exit (Restore Icons)"));
 
